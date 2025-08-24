@@ -1,10 +1,24 @@
 import requests
-
-
 import numpy as np
-
+import pickle
+from pathlib import Path
 
 # Hermes Pyth API documentation: https://hermes.pyth.network/docs/
+
+SIMPLE_PARAMS_PATH = Path('simple_garch_params.pkl')
+
+try:
+    with open(SIMPLE_PARAMS_PATH, 'rb') as f:
+        SIMPLE_PARAMS = pickle.load(f)
+    print("Простые параметры загружены!")
+except:
+    print("Используем стандартные параметры")
+    SIMPLE_PARAMS = {
+        'BTC': {'base_volatility': 0.02},
+        'ETH': {'base_volatility': 0.025},
+        'XAU': {'base_volatility': 0.008},
+        'SOL': {'base_volatility': 0.03}
+    }
 
 TOKEN_MAP = {
     "BTC": "e62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43",
@@ -17,53 +31,59 @@ pyth_base_url = "https://hermes.pyth.network/v2/updates/price/latest"
 
 
 def get_asset_price(asset="BTC"):
-    pyth_params = {"ids[]": [TOKEN_MAP[asset]]}
-    response = requests.get(pyth_base_url, params=pyth_params)
-    if response.status_code != 200:
-        print("Error in response of Pyth API")
-        return
-
-    data = response.json()
-    parsed_data = data.get("parsed", [])
-
-    asset = parsed_data[0]
-    price = int(asset["price"]["price"])
-    expo = int(asset["price"]["expo"])
-
-    live_price = price * (10**expo)
-
-    return live_price
+    try:
+        pyth_params = {"ids[]": [TOKEN_MAP[asset]]}
+        response = requests.get(pyth_base_url, params=pyth_params, timeout=10)
+        if response.status_code == 200:
+            data = response.json()
+            asset_data = data.get("parsed", [])[0]
+            price = int(asset_data["price"]["price"])
+            expo = int(asset_data["price"]["expo"])
+            return price * (10 ** expo)
+    except:
+        pass
+    return None
 
 
-def simulate_single_price_path(
-    current_price, time_increment, time_length, sigma
-):
+def simulate_improved_price_path(current_price, time_increment, time_length, asset="BTC"):
     """
-    Simulate a single crypto asset price path.
+    ПРОСТАЯ но улучшенная симуляция с кластеризацией волатильности
     """
-    one_hour = 3600
-    dt = time_increment / one_hour
+    params = SIMPLE_PARAMS.get(asset, {'base_volatility': 0.02})
+    base_sigma = params['base_volatility']
+
     num_steps = int(time_length / time_increment)
-    std_dev = sigma * np.sqrt(dt)
-    price_change_pcts = np.random.normal(0, std_dev, size=num_steps)
-    cumulative_returns = np.cumprod(1 + price_change_pcts)
-    cumulative_returns = np.insert(cumulative_returns, 0, 1.0)
-    price_path = current_price * cumulative_returns
-    return price_path
+
+    price_path = [current_price]
+    current_volatility = base_sigma
+
+    for i in range(num_steps):
+        if np.random.random() < 0.1:  # 10% chance to change volatility
+            current_volatility = base_sigma * np.random.uniform(0.5, 2.0)
+
+        dt = time_increment / 3600
+        change = np.random.normal(0, current_volatility * np.sqrt(dt))
+        new_price = price_path[-1] * (1 + change)
+        price_path.append(new_price)
+
+    return np.array(price_path)
 
 
 def simulate_crypto_price_paths(
-    current_price, time_increment, time_length, num_simulations, sigma
+        current_price, time_increment, time_length, num_simulations, sigma, asset="BTC"
 ):
     """
-    Simulate multiple crypto asset price paths.
+    Основная функция - теперь использует улучшенную симуляцию
     """
-
     price_paths = []
     for _ in range(num_simulations):
-        price_path = simulate_single_price_path(
-            current_price, time_increment, time_length, sigma
+        price_path = simulate_improved_price_path(
+            current_price, time_increment, time_length, asset
         )
         price_paths.append(price_path)
 
     return np.array(price_paths)
+
+
+def simulate_single_price_path(current_price, time_increment, time_length, sigma):
+    return simulate_improved_price_path(current_price, time_increment, time_length, "BTC")
